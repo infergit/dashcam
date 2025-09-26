@@ -8,20 +8,21 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "vue": "^3.3.8",
-    "vue-router": "^4.2.5",
-    "pinia": "^2.1.7",
-    "element-plus": "^2.4.2",
+    "@videojs/themes": "^1.0.1",
     "axios": "^1.6.0",
+    "element-plus": "^2.4.2",
+    "pinia": "^2.1.7",
     "video.js": "^8.6.1",
-    "@videojs/themes": "^1.0.1"
+    "vue": "^3.3.8",
+    "vue-router": "^4.2.5"
   },
   "devDependencies": {
     "@types/node": "^20.9.0",
     "@types/video.js": "^7.3.58",
     "@vitejs/plugin-vue": "^4.4.1",
-  "typescript": "~5.4.5",
+    "typescript": "~5.4.5",
     "vite": "^4.5.0",
+    "vite-plugin-vue-devtools": "^7.7.7",
     "vue-tsc": "^1.8.22"
   }
 }
