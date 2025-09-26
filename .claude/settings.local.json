@@ -12,7 +12,10 @@
       "Bash(source:*)",
       "Bash(cat:*)",
       "Read(//Volumes/**)",
-      "Bash(npm run build:*)"
+      "Bash(npm run build:*)",
+      "mcp__playwright__browser_navigate",
+      "mcp__playwright__browser_close",
+      "mcp__playwright__browser_console_messages"
     ],
     "deny": [],
     "ask": []
