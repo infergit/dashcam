@@ -1,0 +1,27 @@
+{
+  "name": "tesla-dashcam-viewer-frontend",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "vue": "^3.3.8",
+    "vue-router": "^4.2.5",
+    "pinia": "^2.1.7",
+    "element-plus": "^2.4.2",
+    "axios": "^1.6.0",
+    "video.js": "^8.6.1",
+    "@videojs/themes": "^1.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.9.0",
+    "@types/video.js": "^7.3.58",
+    "@vitejs/plugin-vue": "^4.4.1",
+  "typescript": "~5.4.5",
+    "vite": "^4.5.0",
+    "vue-tsc": "^1.8.22"
+  }
+}

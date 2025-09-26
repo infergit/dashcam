@@ -1,0 +1,106 @@
+# macOS system files
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Node / Vue build artifacts
+node_modules/
+dist/
+dist-ssr/
+*.local
+.vite/
+.eslintcache
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+pnpm-error.log*
+lerna-debug.log*
+
+# Environment files
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Editor directories and files
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Python build and packaging
+.Python
+build/
+dist/
+.eggs/
+*.egg-info/
+MANIFEST
+pip-wheel-metadata/
+share/python-wheels/
+
+# Virtual environments
+.env/
+.venv/
+env/
+**/venv/
+ENV/
+ENV.bak/
+
+# Test and coverage outputs
+htmlcov/
+.coverage
+.coverage.*
+.cache/
+.pytest_cache/
+.tox/
+.nox/
+.coverage
+coverage/
+
+# Type checkers and linters
+.mypy_cache/
+.dmypy.json
+mypy-report/
+.pyright/
+.pyre/
+ruff_cache/
+
+# Django / Flask stuff
+*.mo
+*.pot
+instance/
+
+# SQLite databases
+*.sqlite3
+*.db
+
+# Temporary files
+*.log
+*.tmp
+*.swp
+*
+
+# Sphinx documentation
+_build/
+
+# Frontend tooling
+.cache-loader/
+.sass-cache/
+
+# VS Code testing
+.vscode-test/
+
+# Misc
+*.bak
+Thumbs.db
+*.mp4
