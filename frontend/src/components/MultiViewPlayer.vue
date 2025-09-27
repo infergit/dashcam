@@ -24,7 +24,7 @@
           <video
             :ref="(el: any) => setVideoRef(el, view.position, 0)"
             class="video-player"
-            :class="{ 'active': activeBufferIndex[view.position] === 0 }"
+            :class="{ 'active': playerState.buffers.activeDisplay[view.position] === 0 }"
             preload="auto"
             playsinline
             webkit-playsinline
@@ -39,7 +39,7 @@
           <video
             :ref="(el: any) => setVideoRef(el, view.position, 1)"
             class="video-player"
-            :class="{ 'active': activeBufferIndex[view.position] === 1 }"
+            :class="{ 'active': playerState.buffers.activeDisplay[view.position] === 1 }"
             preload="auto"
             playsinline
             webkit-playsinline
@@ -140,20 +140,6 @@ interface ViewConfig {
   label: string
 }
 
-// 播放状态类型
-interface PlaybackState {
-  isPlaying: boolean
-  currentTime: number
-  currentSegmentIndex: number
-  playbackRate: number
-  canPlay: boolean
-}
-
-// 同步状态类型
-interface SyncState {
-  lastSyncTime: number
-  syncDrifts: Record<CameraPosition, number>
-}
 
 // ===================== Props & 常量 =====================
 const props = defineProps<Props>()
@@ -165,7 +151,58 @@ const SYNC_INTERVAL = 100 // 同步检查间隔（毫秒）- 降低检查频率
 const PRELOAD_TIME = 10 // 提前10秒预加载下一段（增加预加载时间）
 const TIME_UPDATE_INTERVAL = 50 // 时间更新间隔（毫秒）
 
-// ===================== 新的响应式状态 =====================
+// ===================== 统一状态管理 =====================
+interface UnifiedPlayerState {
+  // 视频引用和可用性
+  videoRefs: Record<CameraPosition, HTMLVideoElement[]>
+  videoAvailability: Record<CameraPosition, boolean[]>
+
+  // 播放控制
+  playback: {
+    isPlaying: boolean
+    currentTime: number
+    currentSegmentIndex: number
+    playbackRate: number
+    canPlay: boolean
+  }
+
+  // 事件和段落数据
+  event: {
+    detail: EventDetail | null
+    segments: VideoSegment[]
+    segmentStartTimes: number[]
+    totalDuration: number
+  }
+
+  // 双缓冲系统
+  buffers: {
+    activeBuffer: 0 | 1
+    buffers: {
+      0: { segmentIndex: number, isReady: boolean, isPlaying: boolean }
+      1: { segmentIndex: number, isReady: boolean, isPlaying: boolean }
+    }
+    activeDisplay: Record<CameraPosition, 0 | 1>
+  }
+
+  // 同步和预加载
+  sync: {
+    lastSyncTime: number
+    drifts: Record<CameraPosition, number>
+  }
+
+  preload: {
+    nextSegmentIndex: number
+    isPreloading: boolean
+    preloadedCameras: Set<CameraPosition>
+  }
+
+  // UI交互
+  ui: {
+    isDragging: boolean
+    lastUserInteraction: number
+  }
+}
+
 const views = reactive<ViewConfig[]>([
   { position: 'front', label: '前方' },
   { position: 'back', label: '后方' },
@@ -173,68 +210,63 @@ const views = reactive<ViewConfig[]>([
   { position: 'right', label: '右侧' }
 ])
 
-// 双缓冲视频引用
-type VideoRefs = Record<CameraPosition, HTMLVideoElement[]>
-const videoRefs = ref<VideoRefs>({
-  front: [],
-  back: [],
-  left: [],
-  right: []
-})
-
-// 统一的播放状态
-const playbackState = reactive<PlaybackState>({
-  isPlaying: false,
-  currentTime: 0,
-  currentSegmentIndex: 0,
-  playbackRate: 1,
-  canPlay: false
-})
-
-// 事件和段落数据
-const eventDetail = ref<EventDetail | null>(null)
-const segments = ref<VideoSegment[]>([])
-const segmentStartTimes = ref<number[]>([])
-const totalDuration = ref(0)
-
-// 双缓冲视频可用性
-const videoAvailability = reactive<Record<CameraPosition, boolean[]>>({
-  front: [false, false],
-  back: [false, false],
-  left: [false, false],
-  right: [false, false]
-})
-
-// 双缓冲状态管理
-const bufferState = reactive({
-  // 当前播放的缓冲区（两个都可能在播放）
-  currentSegment: 0,
-  primaryBuffer: 0,   // 主缓冲区索引 (0 或 1)
-  secondaryBuffer: 1, // 次缓冲区索引 (1 或 0)
-
-  // 缓冲区内容状态
-  bufferContent: {
-    0: { segmentIndex: -1, isLoaded: false, isPlaying: false },
-    1: { segmentIndex: -1, isLoaded: false, isPlaying: false }
-  } as Record<number, { segmentIndex: number, isLoaded: boolean, isPlaying: boolean }>
-})
-
-// 活动显示的缓冲区索引（用于CSS显示控制）
-const activeBufferIndex = reactive<Record<CameraPosition, number>>({
-  front: 0,
-  back: 0,
-  left: 0,
-  right: 0
-})
-
-// 同步状态
-const syncState = reactive<SyncState>({
-  lastSyncTime: 0,
-  syncDrifts: {
-    front: 0,
-    back: 0,
-    left: 0,
-    right: 0
+// 统一的播放器状态
+const playerState = reactive<UnifiedPlayerState>({
+  videoRefs: {
+    front: [],
+    back: [],
+    left: [],
+    right: []
+  },
+  videoAvailability: {
+    front: [false, false],
+    back: [false, false],
+    left: [false, false],
+    right: [false, false]
+  },
+  playback: {
+    isPlaying: false,
+    currentTime: 0,
+    currentSegmentIndex: 0,
+    playbackRate: 1,
+    canPlay: false
+  },
+  event: {
+    detail: null,
+    segments: [],
+    segmentStartTimes: [],
+    totalDuration: 0
+  },
+  buffers: {
+    activeBuffer: 0,
+    buffers: {
+      0: { segmentIndex: -1, isReady: false, isPlaying: false },
+      1: { segmentIndex: -1, isReady: false, isPlaying: false }
+    },
+    activeDisplay: {
+      front: 0,
+      back: 0,
+      left: 0,
+      right: 0
+    }
+  },
+  sync: {
+    lastSyncTime: 0,
+    drifts: {
+      front: 0,
+      back: 0,
+      left: 0,
+      right: 0
+    }
+  },
+  preload: {
+    nextSegmentIndex: -1,
+    isPreloading: false,
+    preloadedCameras: new Set<CameraPosition>()
+  },
+  ui: {
+    isDragging: false,
+    lastUserInteraction: 0
   }
 })
 
@@ -242,33 +274,20 @@ const syncState = reactive<SyncState>({
 let timeUpdateTimer: number | null = null
 let syncTimer: number | null = null
 
-// 增强的预加载状态
-const preloadState = reactive({
-  nextSegmentIndex: -1,
-  isPreloading: false,
-  preloadedCameras: new Set<CameraPosition>(),
-  preloadBuffer: 1 // 默认预加载到buffer 1
-})
-
-// ===================== 可写的响应式引用 =====================
-// 这些需要支持v-model，所以使用ref而不是computed
+// ===================== 可写的响应式引用（用于v-model） =====================
 const globalTime = ref(0)
 const playbackRate = ref(1)
 
-// 进度条交互状态
-const progressBarState = reactive({
-  isDragging: false,
-  lastUserInteraction: 0
-})
-
 // 计算属性（只读）
-const isPlaying = computed(() => playbackState.isPlaying)
-const canPlay = computed(() => playbackState.canPlay)
-const currentSegmentIndex = computed(() => playbackState.currentSegmentIndex)
+const isPlaying = computed(() => playerState.playback.isPlaying)
+const canPlay = computed(() => playerState.playback.canPlay)
+const currentSegmentIndex = computed(() => playerState.playback.currentSegmentIndex)
+const segments = computed(() => playerState.event.segments)
+const totalDuration = computed(() => playerState.event.totalDuration)
 
 const segmentMarks = computed(() => {
   const marks: Record<number, string> = {}
-  segmentStartTimes.value.forEach((time, index) => {
+  playerState.event.segmentStartTimes.forEach((time, index) => {
     if (index > 0) {
       marks[time] = `段${index + 1}`
     }
@@ -276,27 +295,213 @@ const segmentMarks = computed(() => {
   return marks
 })
 
-// ===================== 新的核心方法 =====================
+// ===================== 业务逻辑组合函数 =====================
+
+// 缓冲区管理
+const useBufferManagement = () => {
+  const prepareBuffer = async (segmentIndex: number, bufferIndex: 0 | 1) => {
+    const segment = playerState.event.segments[segmentIndex]
+    if (!segment) {
+      console.warn(`段${segmentIndex}不存在`)
+      return false
+    }
+
+    debugLog(`开始准备段${segmentIndex}到buffer=${bufferIndex}`)
+
+    // 重置缓冲区可用性
+    CAMERAS.forEach(camera => {
+      playerState.videoAvailability[camera][bufferIndex] = false
+    })
+
+    // 更新缓冲区状态
+    playerState.buffers.buffers[bufferIndex] = {
+      segmentIndex,
+      isReady: false,
+      isPlaying: false
+    }
+
+    const loadPromises: Promise<void>[] = []
+
+    // 加载所有可用的摄像头视频
+    CAMERAS.forEach(camera => {
+      const video = playerState.videoRefs[camera]?.[bufferIndex]
+      if (video && segment.video_files[camera]) {
+        const url = buildVideoUrl(camera, segmentIndex)
+        loadPromises.push(loadVideoToBuffer(video, url, camera, bufferIndex))
+      }
+    })
+
+    await Promise.all(loadPromises)
+
+    // 检查是否有可用视频
+    const availableCameras = getAvailableCamerasForBuffer(segmentIndex, bufferIndex)
+    const isReady = availableCameras.length > 0
+
+    playerState.buffers.buffers[bufferIndex].isReady = isReady
+    debugLog(`段${segmentIndex} buffer=${bufferIndex} 准备完成, 可用摄像头: [${availableCameras.join(', ')}]`)
+
+    return isReady
+  }
+
+  const switchToBuffer = async (targetBuffer: 0 | 1) => {
+    const targetSegmentIndex = playerState.buffers.buffers[targetBuffer].segmentIndex
+
+    if (!playerState.buffers.buffers[targetBuffer].isReady) {
+      console.error(`目标缓冲区${targetBuffer}未准备好`)
+      return false
+    }
+
+    debugLog(`切换到buffer=${targetBuffer}, 段=${targetSegmentIndex}`)
+
+    try {
+      // 1. 启动目标缓冲区播放
+      const availableCameras = getAvailableCamerasForBuffer(targetSegmentIndex, targetBuffer)
+      const playPromises: Promise<void>[] = []
+
+      availableCameras.forEach(camera => {
+        const video = playerState.videoRefs[camera]?.[targetBuffer]
+        if (video && playerState.videoAvailability[camera][targetBuffer]) {
+          video.currentTime = 0
+          video.playbackRate = playerState.playback.playbackRate
+          if (playerState.playback.isPlaying) {
+            playPromises.push(
+              video.play()
+                .then(() => debugLog(`目标缓冲区播放成功: ${camera} buffer=${targetBuffer}`))
+                .catch(err => console.error(`目标缓冲区播放失败: ${camera}`, err))
+            )
+          }
+        }
+      })
+
+      await Promise.all(playPromises)
+
+      // 2. 更新活动缓冲区
+      playerState.buffers.activeBuffer = targetBuffer
+
+      // 3. 更新显示状态
+      CAMERAS.forEach(camera => {
+        if (availableCameras.includes(camera)) {
+          playerState.buffers.activeDisplay[camera] = targetBuffer
+        }
+      })
+
+      // 4. 等待显示切换完成
+      await new Promise(resolve => setTimeout(resolve, 200))
+
+      // 5. 清理非活动缓冲区
+      const inactiveBuffer: 0 | 1 = targetBuffer === 0 ? 1 : 0
+      CAMERAS.forEach(camera => {
+        const video = playerState.videoRefs[camera]?.[inactiveBuffer]
+        if (video) {
+          video.pause()
+          video.removeAttribute('src')
+          video.load()
+          playerState.videoAvailability[camera][inactiveBuffer] = false
+        }
+      })
+
+      // 6. 更新播放状态
+      playerState.playback.currentSegmentIndex = targetSegmentIndex
+      playerState.buffers.buffers[targetBuffer].isPlaying = true
+      playerState.buffers.buffers[inactiveBuffer] = {
+        segmentIndex: -1,
+        isReady: false,
+        isPlaying: false
+      }
+
+      debugLog(`缓冲区切换完成到段${targetSegmentIndex}`)
+      return true
+    } catch (error) {
+      console.error('缓冲区切换失败:', error)
+      return false
+    }
+  }
+
+  return {
+    prepareBuffer,
+    switchToBuffer
+  }
+}
+
+// 预加载管理
+const usePreloadManagement = () => {
+  const { prepareBuffer } = useBufferManagement()
+
+  const startPreload = async (nextSegmentIndex: number) => {
+    if (playerState.preload.isPreloading) {
+      debugLog(`预加载已在进行中，跳过段${nextSegmentIndex}`)
+      return
+    }
+
+    if (nextSegmentIndex >= playerState.event.segments.length) {
+      debugLog(`段${nextSegmentIndex}超出范围，跳过预加载`)
+      return
+    }
+
+    playerState.preload.isPreloading = true
+    playerState.preload.nextSegmentIndex = nextSegmentIndex
+
+    const preloadBuffer = getPreloadBuffer()
+    debugLog(`开始预加载段${nextSegmentIndex}到缓冲区${preloadBuffer}`)
+
+    try {
+      const success = await prepareBuffer(nextSegmentIndex, preloadBuffer)
+      debugLog(`预加载段${nextSegmentIndex}${success ? '成功' : '失败'}`)
+    } catch (error) {
+      console.error(`预加载段${nextSegmentIndex}失败:`, error)
+    } finally {
+      playerState.preload.isPreloading = false
+    }
+  }
+
+  const checkPreloadTiming = (segmentTime: number, currentSegmentIndex: number) => {
+    const currentSegment = playerState.event.segments[currentSegmentIndex]
+    if (!currentSegment) return
+
+    // 只有在段播放稳定后才开始预加载（至少播放1秒）
+    if (segmentTime < 1.0) return
+
+    const timeLeft = currentSegment.duration - segmentTime
+    const nextIndex = currentSegmentIndex + 1
+    const preloadBuffer = getPreloadBuffer()
+
+    // 检查是否需要预加载
+    const needsPreload = timeLeft <= PRELOAD_TIME &&
+                        nextIndex < playerState.event.segments.length &&
+                        playerState.buffers.buffers[preloadBuffer].segmentIndex !== nextIndex
+
+    if (needsPreload && !playerState.preload.isPreloading) {
+      debugLog(`触发预加载: 段${nextIndex}到缓冲区${preloadBuffer}`)
+      startPreload(nextIndex)
+    }
+  }
+
+  return {
+    startPreload,
+    checkPreloadTiming
+  }
+}
+
+// ===================== 核心方法 =====================
 
 // 设置双缓冲视频引用
 const setVideoRef = (el: any, position: string, bufferIndex: number) => {
   if (el && el instanceof HTMLVideoElement) {
     const cam = position as CameraPosition
-    if (!videoRefs.value[cam]) {
-      videoRefs.value[cam] = []
+    if (!playerState.videoRefs[cam]) {
+      playerState.videoRefs[cam] = []
     }
     // 只在引用真正变化时才设置和记录日志
-    if (videoRefs.value[cam][bufferIndex] !== el) {
-      videoRefs.value[cam][bufferIndex] = el
+    if (playerState.videoRefs[cam][bufferIndex] !== el) {
+      playerState.videoRefs[cam][bufferIndex] = el
       debugLog(`设置视频引用: ${cam} buffer=${bufferIndex}`)
     }
   }
 }
 
 // 检查视频是否可用 - 改为计算属性以减少重复计算
-const videoAvailabilityMap = computed(() => {
-  const segment = segments.value[playbackState.currentSegmentIndex]
-  if (!segment) return {}
+const videoAvailabilityMap = computed((): Record<CameraPosition, boolean> => {
+  const segment = playerState.event.segments[playerState.playback.currentSegmentIndex]
 
   const availability: Record<CameraPosition, boolean> = {
     front: false,
@@ -304,6 +509,8 @@ const videoAvailabilityMap = computed(() => {
     left: false,
     right: false
   }
+
+  if (!segment) return availability
 
   Object.keys(availability).forEach(cam => {
     availability[cam as CameraPosition] = !!segment.video_files[cam as CameraPosition]
@@ -318,26 +525,19 @@ const isVideoAvailable = (position: string): boolean => {
 
 // 检查特定缓冲区的视频是否可用
 const isBufferAvailable = (camera: CameraPosition, bufferIndex: number): boolean => {
-  return videoAvailability[camera] && videoAvailability[camera][bufferIndex]
+  return playerState.videoAvailability[camera] && playerState.videoAvailability[camera][bufferIndex]
 }
 
 // 获取当前播放缓冲区
-const getCurrentPlayingBuffer = (): number => {
-  return bufferState.primaryBuffer
+const getCurrentPlayingBuffer = (): 0 | 1 => {
+  return playerState.buffers.activeBuffer
 }
 
 // 获取预加载缓冲区
-const getPreloadBuffer = (): number => {
-  return bufferState.secondaryBuffer
+const getPreloadBuffer = (): 0 | 1 => {
+  return playerState.buffers.activeBuffer === 0 ? 1 : 0
 }
 
-// 交换主次缓冲区
-const swapBuffers = () => {
-  const temp = bufferState.primaryBuffer
-  bufferState.primaryBuffer = bufferState.secondaryBuffer
-  bufferState.secondaryBuffer = temp
-  debugLog(`缓冲区交换: primary=${bufferState.primaryBuffer}, secondary=${bufferState.secondaryBuffer}`)
-}
 
 // 格式化时间
 const formatTime = (seconds: number): string => {
@@ -353,12 +553,12 @@ const buildVideoUrl = (camera: CameraPosition, segmentIndex: number): string => 
     return ''
   }
 
-  if (segmentIndex < 0 || segmentIndex >= segments.value.length) {
-    console.error(`构建视频URL失败: 无效的段索引 ${segmentIndex}, 共${segments.value.length}段`)
+  if (segmentIndex < 0 || segmentIndex >= playerState.event.segments.length) {
+    console.error(`构建视频URL失败: 无效的段索引 ${segmentIndex}, 共${playerState.event.segments.length}段`)
     return ''
   }
 
-  const segment = segments.value[segmentIndex]
+  const segment = playerState.event.segments[segmentIndex]
   if (!segment || !segment.video_files[camera]) {
     console.warn(`段${segmentIndex}中没有${camera}摄像头的视频`)
     return ''
@@ -371,7 +571,7 @@ const buildVideoUrl = (camera: CameraPosition, segmentIndex: number): string => 
 
 // 获取当前段的可用摄像头
 const getAvailableCameras = (segmentIndex: number): CameraPosition[] => {
-  const segment = segments.value[segmentIndex]
+  const segment = playerState.event.segments[segmentIndex]
   if (!segment) return []
 
   return CAMERAS.filter(camera => !!segment.video_files[camera])
@@ -395,72 +595,64 @@ const loadEventDetail = async () => {
     stopPlayback()
 
     // 获取事件详情
-    eventDetail.value = await eventApi.getEvent(props.event.id)
-    segments.value = eventDetail.value.segments || []
+    playerState.event.detail = await eventApi.getEvent(props.event.id)
+    playerState.event.segments = playerState.event.detail.segments || []
 
-    if (segments.value.length === 0) {
+    if (playerState.event.segments.length === 0) {
       console.warn('没有视频段')
       return
     }
 
-    debugLog(`加载了 ${segments.value.length} 个视频段`)
+    debugLog(`加载了 ${playerState.event.segments.length} 个视频段`)
 
     // 计算段开始时间和总时长
     let accumTime = 0
-    segmentStartTimes.value = []
-    segments.value.forEach(segment => {
-      segmentStartTimes.value.push(accumTime)
+    playerState.event.segmentStartTimes = []
+    playerState.event.segments.forEach(segment => {
+      playerState.event.segmentStartTimes.push(accumTime)
       accumTime += segment.duration
     })
-    totalDuration.value = accumTime
+    playerState.event.totalDuration = accumTime
 
     // 重置播放状态
-    playbackState.currentSegmentIndex = 0
-    playbackState.currentTime = 0
-    playbackState.isPlaying = false
-    playbackState.canPlay = false
-    playbackState.playbackRate = 1  // 重置内部播放速率状态
+    playerState.playback.currentSegmentIndex = 0
+    playerState.playback.currentTime = 0
+    playerState.playback.isPlaying = false
+    playerState.playback.canPlay = false
+    playerState.playback.playbackRate = 1
 
     // 同步更新v-model绑定的ref
     globalTime.value = 0
     playbackRate.value = 1
 
     // 重置预加载状态
-    preloadState.nextSegmentIndex = -1
-    preloadState.isPreloading = false
-    debugLog(`重置预加载状态: isPreloading=${preloadState.isPreloading}`)
-
-    // 重置次缓冲区状态
-    bufferState.bufferContent[1] = {
-      segmentIndex: -1,
-      isLoaded: false,
-      isPlaying: false
-    }
+    playerState.preload.nextSegmentIndex = -1
+    playerState.preload.isPreloading = false
+    debugLog(`重置预加载状态: isPreloading=${playerState.preload.isPreloading}`)
 
     // 等待DOM更新
     await nextTick()
 
     // 初始化缓冲区状态
-    bufferState.primaryBuffer = 0
-    bufferState.secondaryBuffer = 1
-    bufferState.bufferContent[0] = { segmentIndex: 0, isLoaded: false, isPlaying: false }
-    bufferState.bufferContent[1] = { segmentIndex: -1, isLoaded: false, isPlaying: false }
+    playerState.buffers.activeBuffer = 0
+    playerState.buffers.buffers[0] = { segmentIndex: 0, isReady: false, isPlaying: false }
+    playerState.buffers.buffers[1] = { segmentIndex: -1, isReady: false, isPlaying: false }
 
     // 重置显示状态
     CAMERAS.forEach(camera => {
-      activeBufferIndex[camera] = 0
+      playerState.buffers.activeDisplay[camera] = 0
     })
 
     // 确保清理所有video元素的src
     CAMERAS.forEach(camera => {
       [0, 1].forEach(bufferIndex => {
-        const video = videoRefs.value[camera]?.[bufferIndex]
+        const video = playerState.videoRefs[camera]?.[bufferIndex]
         if (video && video.src) {
           debugLog(`清理初始化前的视频src: ${camera} buffer=${bufferIndex} src=${video.src}`)
           video.pause()
           video.removeAttribute('src')
           video.load()
-          videoAvailability[camera][bufferIndex] = false
+          playerState.videoAvailability[camera][bufferIndex] = false
         }
       })
     })
@@ -470,15 +662,15 @@ const loadEventDetail = async () => {
 
     // 确保设置canPlay状态
     const availableCameras = getAvailableCamerasForBuffer(0, 0)
-    bufferState.bufferContent[0].isLoaded = availableCameras.length > 0
-    playbackState.canPlay = availableCameras.length > 0
+    playerState.buffers.buffers[0].isReady = availableCameras.length > 0
+    playerState.playback.canPlay = availableCameras.length > 0
 
-    debugLog(`初始化完成: 可用摄像头数=${availableCameras.length}, canPlay=${playbackState.canPlay}`)
+    debugLog(`初始化完成: 可用摄像头数=${availableCameras.length}, canPlay=${playerState.playback.canPlay}`)
 
-    if (!playbackState.canPlay) {
+    if (!playerState.playback.canPlay) {
       console.error('初始化失败: 没有可用的视频摄像头')
-      debugLog('段数据:', segments.value[0])
-      debugLog('视频可用性:', videoAvailability)
+      debugLog('段数据:', playerState.event.segments[0])
+      debugLog('视频可用性:', playerState.videoAvailability)
     }
 
   } catch (error) {
@@ -486,58 +678,29 @@ const loadEventDetail = async () => {
   }
 }
 
-// 加载指定段到指定缓冲区
+// 加载指定段到指定缓冲区（保持向后兼容）
 const loadSegment = async (segmentIndex: number, bufferIndex: number): Promise<void> => {
-  const segment = segments.value[segmentIndex]
-  if (!segment) {
-    console.warn(`段${segmentIndex}不存在`)
-    return
-  }
+  const { prepareBuffer } = useBufferManagement()
+  const success = await prepareBuffer(segmentIndex, bufferIndex as 0 | 1)
 
-  debugLog(`开始加载段${segmentIndex} 到buffer=${bufferIndex}`)
-
-  const loadPromises: Promise<void>[] = []
-
-  // 重置指定缓冲区的可用性
-  CAMERAS.forEach(camera => {
-    videoAvailability[camera][bufferIndex] = false
-  })
-
-  // 加载所有可用的摄像头视频
-  CAMERAS.forEach(camera => {
-    const video = videoRefs.value[camera]?.[bufferIndex]
-    if (video && segment.video_files[camera]) {
-      const url = buildVideoUrl(camera, segmentIndex)
-      loadPromises.push(loadVideo(video, url, camera, bufferIndex))
-    }
-  })
-
-  await Promise.all(loadPromises)
-
-  // 检查是否有可用视频
-  const availableCameras = getAvailableCamerasForBuffer(segmentIndex, bufferIndex)
-  debugLog(`段${segmentIndex} buffer=${bufferIndex} 加载完成, 可用摄像头: [${availableCameras.join(', ')}]`)
-
-  // 只有当加载的是主缓冲区时才更新canPlay状态
+  // 只有当加载的是活动缓冲区时才更新canPlay状态
   if (bufferIndex === getCurrentPlayingBuffer()) {
-    playbackState.canPlay = availableCameras.length > 0
-    debugLog(`段${segmentIndex} buffer=${bufferIndex} canPlay=${playbackState.canPlay} (可用摄像头: ${availableCameras.length})`)
-    if (!playbackState.canPlay) {
-      console.error(`段${segmentIndex} 没有可用的视频！可用摄像头:`, availableCameras)
-      console.error('视频可用性状态:', videoAvailability)
+    playerState.playback.canPlay = success
+    if (!success) {
+      console.error(`段${segmentIndex} 没有可用的视频！`)
     }
   }
 }
 
 
 // 加载单个视频到指定缓冲区（增强版）
-const loadVideo = (video: HTMLVideoElement, url: string, camera: CameraPosition, bufferIndex: number): Promise<void> => {
+const loadVideoToBuffer = (video: HTMLVideoElement, url: string, camera: CameraPosition, bufferIndex: number): Promise<void> => {
   return new Promise((resolve) => {
     const onLoaded = () => {
       video.removeEventListener('loadeddata', onLoaded)
       video.removeEventListener('error', onError)
-      videoAvailability[camera][bufferIndex] = true
-      video.playbackRate = playbackState.playbackRate
+      playerState.videoAvailability[camera][bufferIndex] = true
+      video.playbackRate = playerState.playback.playbackRate
       debugLog(`视频加载成功: ${camera} buffer=${bufferIndex} - ${url}`)
       resolve()
     }
@@ -545,7 +708,7 @@ const loadVideo = (video: HTMLVideoElement, url: string, camera: CameraPosition,
     const onError = (errorEvent: Event) => {
       video.removeEventListener('loadeddata', onLoaded)
       video.removeEventListener('error', onError)
-      videoAvailability[camera][bufferIndex] = false
+      playerState.videoAvailability[camera][bufferIndex] = false
 
       const errorDetails = {
         camera,
@@ -562,7 +725,7 @@ const loadVideo = (video: HTMLVideoElement, url: string, camera: CameraPosition,
 
     if (!url) {
       console.error(`空的URL: ${camera} buffer=${bufferIndex}`)
-      videoAvailability[camera][bufferIndex] = false
+      playerState.videoAvailability[camera][bufferIndex] = false
       resolve()
       return
     }
@@ -570,7 +733,7 @@ const loadVideo = (video: HTMLVideoElement, url: string, camera: CameraPosition,
     // 检查URL格式
     if (!url.startsWith('/api/') && !url.startsWith('http')) {
       console.error(`无效的URL格式: ${camera} buffer=${bufferIndex} - ${url}`)
-      videoAvailability[camera][bufferIndex] = false
+      playerState.videoAvailability[camera][bufferIndex] = false
       resolve()
       return
     }
@@ -593,6 +756,7 @@ const loadVideo = (video: HTMLVideoElement, url: string, camera: CameraPosition,
   })
 }
 
+
 // ===================== 新的时间管理器 =====================
 
 // 启动时间更新器
@@ -600,7 +764,7 @@ const startTimeUpdater = () => {
   stopTimeUpdater()
 
   timeUpdateTimer = window.setInterval(() => {
-    if (!playbackState.isPlaying) return
+    if (!playerState.playback.isPlaying) return
 
     updateGlobalTime()
   }, TIME_UPDATE_INTERVAL)
@@ -614,148 +778,132 @@ const stopTimeUpdater = () => {
   }
 }
 
-// 更新全局时间（真双缓冲版本，带进度条保护）
-const updateGlobalTime = () => {
-  // 如果用户正在拖拽进度条，不更新时间
-  const now = Date.now()
-  if (progressBarState.isDragging || (now - progressBarState.lastUserInteraction) < 1000) {
-    return
-  }
+// 时间管理composable
+const useTimeManagement = () => {
+  const getCurrentReferenceVideo = (): { camera: CameraPosition; video: HTMLVideoElement; segmentTime: number } | null => {
+    const currentBuffer = getCurrentPlayingBuffer()
+    const currentSegmentIndex = playerState.buffers.buffers[currentBuffer].segmentIndex
 
-  // 从当前主缓冲区的可用视频中获取时间
-  const currentBuffer = getCurrentPlayingBuffer()
-  const currentSegmentIndex = bufferState.bufferContent[currentBuffer].segmentIndex
+    if (currentSegmentIndex < 0) return null
 
-  if (currentSegmentIndex < 0) {
-    debugLog(`时间更新停止: currentBuffer=${currentBuffer}, segmentIndex=${currentSegmentIndex}`)
-    return
-  }
+    const availableCameras = getAvailableCamerasForBuffer(currentSegmentIndex, currentBuffer)
+    if (availableCameras.length === 0) return null
 
-  const availableCameras = getAvailableCamerasForBuffer(currentSegmentIndex, currentBuffer)
-  if (availableCameras.length === 0) {
-    debugLog(`时间更新停止: 段${currentSegmentIndex} buffer=${currentBuffer} 无可用摄像头`)
-    return
-  }
-
-  // 找一个仍在播放的摄像头作为参考
-  let referenceCamera: CameraPosition | null = null
-  let referenceVideo: HTMLVideoElement | null = null
-
-  // 优先使用front，但如果front已暂停，则找其他还在播放的
-  for (const camera of availableCameras) {
-    const video = videoRefs.value[camera]?.[currentBuffer]
-    if (video && video.readyState >= 2 && !video.paused) {
-      referenceCamera = camera
-      referenceVideo = video
-      break
+    // 找一个仍在播放的摄像头作为参考
+    for (const camera of availableCameras) {
+      const video = playerState.videoRefs[camera]?.[currentBuffer]
+      if (video && video.readyState >= 2 && !video.paused) {
+        return {
+          camera,
+          video,
+          segmentTime: video.currentTime
+        }
+      }
     }
+    return null
   }
 
-  if (referenceCamera && referenceVideo) {
-    const segmentTime = referenceVideo.currentTime
-    const segmentStart = segmentStartTimes.value[currentSegmentIndex] || 0
+  const updatePlayerTime = (segmentTime: number, currentSegmentIndex: number) => {
+    const segmentStart = playerState.event.segmentStartTimes[currentSegmentIndex] || 0
     const newGlobalTime = segmentStart + segmentTime
 
     // 同时更新内部状态和v-model绑定的ref
-    playbackState.currentTime = newGlobalTime
-    playbackState.currentSegmentIndex = currentSegmentIndex
+    playerState.playback.currentTime = newGlobalTime
+    playerState.playback.currentSegmentIndex = currentSegmentIndex
     globalTime.value = newGlobalTime
+  }
 
-    // 检查是否需要预加载下一段到次缓冲区
-    checkPreloadToSecondaryBuffer(segmentTime, currentSegmentIndex)
+  const checkPlaybackEnd = (currentSegmentIndex: number) => {
+    const isLastSegment = currentSegmentIndex >= playerState.event.segments.length - 1
+    if (!isLastSegment) return false
 
-    // 检查是否需要切换到次缓冲区
-    checkBufferSwitch(segmentTime, currentSegmentIndex)
-  } else {
-    // 检查是否是最后一段，如果不是则可能在切换过程中
-    const isLastSegment = currentSegmentIndex >= segments.value.length - 1
+    const currentBuffer = getCurrentPlayingBuffer()
+    const availableCameras = getAvailableCamerasForBuffer(currentSegmentIndex, currentBuffer)
 
-    if (isLastSegment) {
-      // 只有在最后一段才检查是否真的结束了
-      const allPaused = availableCameras.every(camera => {
-        const video = videoRefs.value[camera]?.[currentBuffer]
-        return !video || video.paused || video.ended
-      })
+    const allPaused = availableCameras.every(camera => {
+      const video = playerState.videoRefs[camera]?.[currentBuffer]
+      return !video || video.paused || video.ended
+    })
 
-      if (allPaused) {
-        debugLog(`最后一段所有视频已结束，停止播放和定时器`)
-        stopTimeUpdater()
-        stopSyncTimer()
-        playbackState.isPlaying = false
-      } else {
-        debugLog(`最后一段时间更新停止: 没有可用的参考视频`)
-      }
-    } else {
-      // 不是最后一段，可能在切换过程中，不要停止播放
-      debugLog(`非最后一段时间更新停止: 可能在切换过程中，段${currentSegmentIndex}`)
+    if (allPaused) {
+      debugLog(`最后一段所有视频已结束，停止播放`)
+      stopTimeUpdater()
+      stopSyncTimer()
+      playerState.playback.isPlaying = false
+      return true
     }
+    return false
+  }
+
+  return {
+    getCurrentReferenceVideo,
+    updatePlayerTime,
+    checkPlaybackEnd
   }
 }
 
-// 检查预加载到次缓冲区
-const checkPreloadToSecondaryBuffer = (segmentTime: number, currentSegmentIndex: number) => {
-  const currentSegment = segments.value[currentSegmentIndex]
-  if (!currentSegment) return
-
-  // 只有在段播放稳定后才开始预加载（至少播放1秒）
-  if (segmentTime < 1.0) return
-
-  const timeLeft = currentSegment.duration - segmentTime
-  const nextIndex = currentSegmentIndex + 1
-  const secondaryBuffer = getPreloadBuffer()
-
-  // 检查次缓冲区是否已经加载了下一段
-  const secondaryContent = bufferState.bufferContent[secondaryBuffer]
-  const needsPreload = timeLeft <= PRELOAD_TIME &&
-                      nextIndex < segments.value.length &&
-                      secondaryContent.segmentIndex !== nextIndex
-
-  // 在合适的时间输出预加载检查信息
-  if (timeLeft <= PRELOAD_TIME + 1 && timeLeft > PRELOAD_TIME - 1) {
-    debugLog(`预加载检查: timeLeft=${timeLeft.toFixed(2)}s, PRELOAD_TIME=${PRELOAD_TIME}s, nextIndex=${nextIndex}, hasNext=${nextIndex < segments.value.length}`)
-    debugLog(`当前次缓冲区: segmentIndex=${secondaryContent.segmentIndex}, isLoaded=${secondaryContent.isLoaded}, isPreloading=${preloadState.isPreloading}`)
+// 简化的全局时间更新函数
+const updateGlobalTime = () => {
+  // 如果用户正在拖拽进度条，不更新时间
+  const now = Date.now()
+  if (playerState.ui.isDragging || (now - playerState.ui.lastUserInteraction) < 1000) {
+    return
   }
 
-  if (needsPreload && !preloadState.isPreloading) {
-    debugLog(`触发预加载: 段${nextIndex}到次缓冲区${secondaryBuffer}`)
-    preloadSegmentToSecondaryBuffer(nextIndex)
-  } else if (needsPreload && preloadState.isPreloading) {
-    // 检查预加载是否卡住了
-    if (secondaryContent.segmentIndex === -1) {
-      debugLog(`预加载可能卡住，强制重置: isPreloading=${preloadState.isPreloading}, segmentIndex=${secondaryContent.segmentIndex}`)
-      preloadState.isPreloading = false
-      preloadSegmentToSecondaryBuffer(nextIndex)
+  const { getCurrentReferenceVideo, updatePlayerTime, checkPlaybackEnd } = useTimeManagement()
+  const { checkPreloadTiming } = usePreloadManagement()
+
+  const reference = getCurrentReferenceVideo()
+  if (!reference) {
+    // 没有参考视频，检查是否播放结束
+    const currentBuffer = getCurrentPlayingBuffer()
+    const currentSegmentIndex = playerState.buffers.buffers[currentBuffer].segmentIndex
+    if (currentSegmentIndex >= 0) {
+      checkPlaybackEnd(currentSegmentIndex)
     }
+    return
   }
+
+  const { segmentTime } = reference
+  const currentSegmentIndex = playerState.buffers.buffers[getCurrentPlayingBuffer()].segmentIndex
+
+  // 更新播放器时间
+  updatePlayerTime(segmentTime, currentSegmentIndex)
+
+  // 检查预加载时机
+  checkPreloadTiming(segmentTime, currentSegmentIndex)
+
+  // 检查缓冲区切换时机
+  checkBufferSwitchTiming(segmentTime, currentSegmentIndex)
 }
 
 // 检查缓冲区切换时机
-const checkBufferSwitch = (segmentTime: number, currentSegmentIndex: number) => {
-  const currentSegment = segments.value[currentSegmentIndex]
+const checkBufferSwitchTiming = (segmentTime: number, currentSegmentIndex: number) => {
+  const currentSegment = playerState.event.segments[currentSegmentIndex]
   if (!currentSegment) return
 
   const nextIndex = currentSegmentIndex + 1
-  const secondaryBuffer = getPreloadBuffer()
-  const secondaryContent = bufferState.bufferContent[secondaryBuffer]
+  const preloadBuffer = getPreloadBuffer()
+  const preloadContent = playerState.buffers.buffers[preloadBuffer]
 
   // 在接近段结束时输出详细状态信息
   if (segmentTime >= currentSegment.duration - 0.5) {
-    debugLog(`接近段结束: segmentTime=${segmentTime.toFixed(2)}s, duration=${currentSegment.duration}s, nextIndex=${nextIndex}, hasNext=${nextIndex < segments.value.length}`)
-    debugLog(`次缓冲区状态: buffer=${secondaryBuffer}, segmentIndex=${secondaryContent.segmentIndex}, isLoaded=${secondaryContent.isLoaded}`)
+    debugLog(`接近段结束: segmentTime=${segmentTime.toFixed(2)}s, duration=${currentSegment.duration}s, nextIndex=${nextIndex}, hasNext=${nextIndex < playerState.event.segments.length}`)
+    debugLog(`预加载缓冲区状态: buffer=${preloadBuffer}, segmentIndex=${preloadContent.segmentIndex}, isReady=${preloadContent.isReady}`)
   }
 
-  // 检查是否可以切换到次缓冲区
+  // 检查是否可以切换到预加载缓冲区
   const canSwitch = segmentTime >= currentSegment.duration - 0.3 &&
-                   secondaryContent.segmentIndex === nextIndex &&
-                   secondaryContent.isLoaded
+                   preloadContent.segmentIndex === nextIndex &&
+                   preloadContent.isReady
 
   if (canSwitch) {
-    debugLog(`段${currentSegmentIndex}即将结束，切换到次缓冲区播放段${nextIndex}`)
+    debugLog(`段${currentSegmentIndex}即将结束，切换到预加载缓冲区播放段${nextIndex}`)
     seamlessBufferSwitch()
-  } else if (segmentTime >= currentSegment.duration - 0.1 && nextIndex < segments.value.length) {
-    // 如果次缓冲区没准备好，使用传统切换
-    console.warn(`次缓冲区未准备好，使用传统切换到段${nextIndex}`)
-    console.warn(`切换条件检查: segmentTime=${segmentTime.toFixed(2)}, threshold=${currentSegment.duration - 0.1}, secondaryContent=`, secondaryContent)
+  } else if (segmentTime >= currentSegment.duration - 0.1 && nextIndex < playerState.event.segments.length) {
+    // 如果预加载缓冲区没准备好，使用传统切换
+    console.warn(`预加载缓冲区未准备好，使用传统切换到段${nextIndex}`)
+    console.warn(`切换条件检查: segmentTime=${segmentTime.toFixed(2)}, threshold=${currentSegment.duration - 0.1}, preloadContent=`, preloadContent)
     fallbackSegmentSwitch(nextIndex)
   } else if (segmentTime >= currentSegment.duration - 0.1) {
     // 播放结束
@@ -764,12 +912,13 @@ const checkBufferSwitch = (segmentTime: number, currentSegmentIndex: number) => 
   }
 }
 
+
 // 视频加载完成事件
 const onVideoLoaded = (camera: CameraPosition, bufferIndex: number) => {
-  const video = videoRefs.value[camera]?.[bufferIndex]
+  const video = playerState.videoRefs[camera]?.[bufferIndex]
   if (video) {
     video.currentTime = 0
-    video.playbackRate = playbackState.playbackRate
+    video.playbackRate = playerState.playback.playbackRate
   }
 }
 
@@ -782,7 +931,7 @@ const onVideoError = (camera: CameraPosition, bufferIndex: number, event: Event)
   // 如果是空的src或者错误的src，直接忽略
   if (!video.src || video.src === window.location.href || video.src === window.location.origin + '/') {
     console.warn(`忽略无效src的视频错误: ${camera} buffer=${bufferIndex} src=${video.src}`)
-    videoAvailability[camera][bufferIndex] = false
+    playerState.videoAvailability[camera][bufferIndex] = false
     return
   }
 
@@ -794,16 +943,16 @@ const onVideoError = (camera: CameraPosition, bufferIndex: number, event: Event)
   })
 
   // 标记视频不可用
-  videoAvailability[camera][bufferIndex] = false
+  playerState.videoAvailability[camera][bufferIndex] = false
 
-  // 如果是活动缓冲区出错，停止播放
-  if (bufferIndex === activeBufferIndex[camera]) {
-    console.warn(`活动缓冲区出错，停止播放: ${camera}`)
-    if (playbackState.isPlaying) {
-      // 检查是否所有活动缓冲区都出错了
+  // 如果是活动显示缓冲区出错，停止播放
+  if (bufferIndex === playerState.buffers.activeDisplay[camera]) {
+    console.warn(`活动显示缓冲区出错，停止播放: ${camera}`)
+    if (playerState.playback.isPlaying) {
+      // 检查是否所有活动显示缓冲区都出错了
       const hasAnyActiveVideo = CAMERAS.some(cam => {
-        const activeBuf = activeBufferIndex[cam]
-        return videoAvailability[cam][activeBuf]
+        const activeBuf = playerState.buffers.activeDisplay[cam]
+        return playerState.videoAvailability[cam][activeBuf]
       })
 
       if (!hasAnyActiveVideo) {
@@ -814,7 +963,7 @@ const onVideoError = (camera: CameraPosition, bufferIndex: number, event: Event)
   } else {
     // 预加载缓冲区出错，取消预加载
     console.warn(`预加载缓冲区出错，取消预加载: ${camera} buffer=${bufferIndex}`)
-    preloadState.preloadedCameras.delete(camera)
+    playerState.preload.preloadedCameras.delete(camera)
 
     // 清空出错视频的src（避免设置为空字符串）
     if (video.src) {
@@ -832,7 +981,7 @@ const onTimeUpdate = (_event: Event, _camera: CameraPosition) => {
 // 视频结束事件（修复版本）
 const onVideoEnded = (camera: CameraPosition) => {
   const currentBuffer = getCurrentPlayingBuffer()
-  const video = videoRefs.value[camera]?.[currentBuffer]
+  const video = playerState.videoRefs[camera]?.[currentBuffer]
 
   // 只处理当前播放缓冲区的结束事件
   if (!video || !video.ended) return
@@ -840,9 +989,9 @@ const onVideoEnded = (camera: CameraPosition) => {
   debugLog(`视频结束: ${camera} buffer=${currentBuffer}`)
 
   // 检查当前段所有可用视频是否都结束了
-  const availableCameras = getAvailableCameras(playbackState.currentSegmentIndex)
+  const availableCameras = getAvailableCameras(playerState.playback.currentSegmentIndex)
   const endedCount = availableCameras.filter(cam => {
-    const currentVideo = videoRefs.value[cam]?.[currentBuffer]
+    const currentVideo = playerState.videoRefs[cam]?.[currentBuffer]
     return currentVideo && currentVideo.ended
   }).length
 
@@ -850,25 +999,25 @@ const onVideoEnded = (camera: CameraPosition) => {
 
   if (endedCount === availableCameras.length) {
     // 所有视频都结束，检查是否有下一段
-    const nextIndex = playbackState.currentSegmentIndex + 1
+    const nextIndex = playerState.playback.currentSegmentIndex + 1
 
-    if (nextIndex >= segments.value.length) {
+    if (nextIndex >= playerState.event.segments.length) {
       debugLog('所有段播放完成，停止播放')
       stopPlayback()
       return
     }
 
-    // 检查次缓冲区是否准备好下一段
-    const secondaryBuffer = getPreloadBuffer()
-    const secondaryContent = bufferState.bufferContent[secondaryBuffer]
+    // 检查预加载缓冲区是否准备好下一段
+    const preloadBuffer = getPreloadBuffer()
+    const preloadContent = playerState.buffers.buffers[preloadBuffer]
 
-    if (secondaryContent.segmentIndex === nextIndex && secondaryContent.isLoaded) {
+    if (preloadContent.segmentIndex === nextIndex && preloadContent.isReady) {
       debugLog(`当前段结束，切换到下一段: ${nextIndex}`)
-      debugLog(`次缓冲区状态检查通过: segmentIndex=${secondaryContent.segmentIndex}, isLoaded=${secondaryContent.isLoaded}`)
+      debugLog(`预加载缓冲区状态检查通过: segmentIndex=${preloadContent.segmentIndex}, isReady=${preloadContent.isReady}`)
       seamlessBufferSwitch()
     } else {
-      debugLog(`次缓冲区未准备好，使用传统切换到段${nextIndex}`)
-      debugLog(`次缓冲区状态: segmentIndex=${secondaryContent.segmentIndex}, isLoaded=${secondaryContent.isLoaded}, 期望segmentIndex=${nextIndex}`)
+      debugLog(`预加载缓冲区未准备好，使用传统切换到段${nextIndex}`)
+      debugLog(`预加载缓冲区状态: segmentIndex=${preloadContent.segmentIndex}, isReady=${preloadContent.isReady}, 期望segmentIndex=${nextIndex}`)
       fallbackSegmentSwitch(nextIndex)
     }
   }
@@ -877,73 +1026,11 @@ const onVideoEnded = (camera: CameraPosition) => {
 
 // ===================== 无缝段切换机制 =====================
 
-// 预加载段到次缓冲区（真双缓冲版本）
-const preloadSegmentToSecondaryBuffer = async (nextSegmentIndex: number) => {
-  if (preloadState.isPreloading) {
-    debugLog(`预加载已在进行中，跳过段${nextSegmentIndex}`)
-    return
-  }
-
-  preloadState.isPreloading = true
-  preloadState.nextSegmentIndex = nextSegmentIndex
-
-  const secondaryBuffer = getPreloadBuffer()
-  debugLog(`开始预加载段${nextSegmentIndex}到次缓冲区${secondaryBuffer}`)
-
-  try {
-    // 清理次缓冲区的旧内容
-    CAMERAS.forEach(camera => {
-      const video = videoRefs.value[camera]?.[secondaryBuffer]
-      if (video && video.src) {
-        video.pause()
-        video.removeAttribute('src')
-        video.load()
-        videoAvailability[camera][secondaryBuffer] = false
-      }
-    })
-
-    // 更新次缓冲区状态
-    bufferState.bufferContent[secondaryBuffer] = {
-      segmentIndex: nextSegmentIndex,
-      isLoaded: false,
-      isPlaying: false
-    }
-
-    debugLog(`次缓冲区状态已更新: segmentIndex=${nextSegmentIndex}, buffer=${secondaryBuffer}`)
-
-    await nextTick()
-
-    // 加载下一段到次缓冲区
-    try {
-      debugLog(`开始加载段${nextSegmentIndex}到次缓冲区${secondaryBuffer}`)
-      await loadSegment(nextSegmentIndex, secondaryBuffer)
-
-      // 检查加载结果
-      const availableCameras = getAvailableCamerasForBuffer(nextSegmentIndex, secondaryBuffer)
-      if (availableCameras.length > 0) {
-        bufferState.bufferContent[secondaryBuffer].isLoaded = true
-        debugLog(`次缓冲区${secondaryBuffer}加载段${nextSegmentIndex}成功, 可用摄像头: [${availableCameras.join(', ')}]`)
-      } else {
-        console.error(`次缓冲区${secondaryBuffer}加载段${nextSegmentIndex}失败, 没有可用视频`)
-        bufferState.bufferContent[secondaryBuffer].isLoaded = false
-      }
-    } catch (segmentError) {
-      console.error(`次缓冲区加载段${nextSegmentIndex}异常:`, segmentError)
-      bufferState.bufferContent[secondaryBuffer].isLoaded = false
-    }
-  } catch (error) {
-    console.error(`预加载段${nextSegmentIndex}失败:`, error)
-    bufferState.bufferContent[secondaryBuffer].isLoaded = false
-  } finally {
-    preloadState.isPreloading = false
-    debugLog(`预加载段${nextSegmentIndex}完成, isPreloading=false`)
-  }
-}
 
 // 防止重复切换的标志
 let isSwitching = false
 
-// 无缝缓冲区切换（核心功能）
+// 简化的无缝缓冲区切换（核心功能）
 const seamlessBufferSwitch = async () => {
   if (isSwitching) {
     debugLog('无缝切换已在进行中，跳过')
@@ -953,95 +1040,37 @@ const seamlessBufferSwitch = async () => {
   isSwitching = true
 
   try {
-    const primaryBuffer = getCurrentPlayingBuffer()
-    const secondaryBuffer = getPreloadBuffer()
-    const secondaryContent = bufferState.bufferContent[secondaryBuffer]
+    const { switchToBuffer } = useBufferManagement()
+    const { startPreload } = usePreloadManagement()
 
-    if (!secondaryContent.isLoaded) {
-      console.error('次缓冲区未加载，无法进行无缝切换')
+    const currentBuffer = getCurrentPlayingBuffer()
+    const preloadBuffer = getPreloadBuffer()
+    const preloadContent = playerState.buffers.buffers[preloadBuffer]
+
+    if (!preloadContent.isReady) {
+      console.error('预加载缓冲区未准备好，无法进行无缝切换')
       return
     }
 
-  debugLog(`无缝切换: 从段${bufferState.bufferContent[primaryBuffer].segmentIndex}切换到段${secondaryContent.segmentIndex}`)
+    debugLog(`无缝切换: 从段${playerState.buffers.buffers[currentBuffer].segmentIndex}切换到段${preloadContent.segmentIndex}`)
 
-  try {
-    // 1. 先启动次缓冲区的播放
-    const availableCameras = getAvailableCamerasForBuffer(secondaryContent.segmentIndex, secondaryBuffer)
-    const playPromises: Promise<void>[] = []
-
-    availableCameras.forEach(camera => {
-      const video = videoRefs.value[camera]?.[secondaryBuffer]
-      if (video && videoAvailability[camera][secondaryBuffer]) {
-        video.currentTime = 0
-        video.playbackRate = playbackState.playbackRate
-        if (playbackState.isPlaying) {
-          playPromises.push(
-            video.play()
-              .then(() => debugLog(`次缓冲区播放成功: ${camera} buffer=${secondaryBuffer}`))
-              .catch(err => console.error(`次缓冲区播放失败: ${camera}`, err))
-          )
-        }
-      }
-    })
-
-    await Promise.all(playPromises)
-
-    // 2. 交换主次缓冲区角色（在更新显示前）
-    swapBuffers()
-
-    // 3. 更新显示状态（CSS opacity切换）- 使用交换后的新主缓冲区
-    const newPrimaryBuffer = getCurrentPlayingBuffer()
-    CAMERAS.forEach(camera => {
-      if (availableCameras.includes(camera)) {
-        activeBufferIndex[camera] = newPrimaryBuffer
-      }
-    })
-
-    // 4. 等待CSS过渡完成
-    await new Promise(resolve => setTimeout(resolve, 200))
-
-    // 5. 停止并清理新的次缓冲区
-    const newSecondaryBuffer = getPreloadBuffer()
-    CAMERAS.forEach(camera => {
-      const video = videoRefs.value[camera]?.[newSecondaryBuffer]
-      if (video) {
-        video.pause()
-        video.removeAttribute('src')
-        video.load()
-        videoAvailability[camera][newSecondaryBuffer] = false
-      }
-    })
-
-    // 6. 更新播放状态和缓冲区状态
-    playbackState.currentSegmentIndex = secondaryContent.segmentIndex
-
-    // 确保新的主缓冲区有正确的段索引（已经在上面定义了newPrimaryBuffer）
-    bufferState.bufferContent[newPrimaryBuffer].segmentIndex = secondaryContent.segmentIndex
-    bufferState.bufferContent[newPrimaryBuffer].isPlaying = true
-
-    // 重置新的次缓冲区（已经在上面定义了newSecondaryBuffer）
-    bufferState.bufferContent[newSecondaryBuffer] = {
-      segmentIndex: -1,
-      isLoaded: false,
-      isPlaying: false
+    // 执行缓冲区切换
+    const success = await switchToBuffer(preloadBuffer)
+    if (!success) {
+      console.error('缓冲区切换失败')
+      return
     }
 
-    debugLog(`无缝切换完成到段${secondaryContent.segmentIndex}`)
+    debugLog(`无缝切换完成到段${preloadContent.segmentIndex}`)
 
-    // 7. 开始预加载下一段
-    const nextSegmentIndex = secondaryContent.segmentIndex + 1
-    if (nextSegmentIndex < segments.value.length) {
+    // 开始预加载下一段
+    const nextSegmentIndex = preloadContent.segmentIndex + 1
+    if (nextSegmentIndex < playerState.event.segments.length) {
       debugLog(`开始预加载下一段: ${nextSegmentIndex}`)
-      preloadSegmentToSecondaryBuffer(nextSegmentIndex)
+      startPreload(nextSegmentIndex)
     }
   } catch (error) {
     console.error('无缝切换失败:', error)
-    throw error
-  } finally {
-    isSwitching = false
-  }
-  } catch (outerError) {
-    console.error('无缝切换外层错误:', outerError)
   } finally {
     isSwitching = false
   }
@@ -1051,7 +1080,7 @@ const seamlessBufferSwitch = async () => {
 const fallbackSegmentSwitch = async (nextIndex: number) => {
   debugLog(`使用传统切换到段${nextIndex}`)
 
-  const wasPlaying = playbackState.isPlaying
+  const wasPlaying = playerState.playback.isPlaying
 
   try {
     // 暂停所有视频
@@ -1062,38 +1091,37 @@ const fallbackSegmentSwitch = async (nextIndex: number) => {
     // 清理所有缓冲区
     CAMERAS.forEach(camera => {
       [0, 1].forEach(bufferIndex => {
-        const video = videoRefs.value[camera]?.[bufferIndex]
+        const video = playerState.videoRefs[camera]?.[bufferIndex]
         if (video) {
           video.pause()
           video.removeAttribute('src')
           video.load()
-          videoAvailability[camera][bufferIndex] = false
+          playerState.videoAvailability[camera][bufferIndex] = false
         }
       })
     })
 
     // 重置缓冲区状态
-    bufferState.primaryBuffer = 0
-    bufferState.secondaryBuffer = 1
-    bufferState.bufferContent[0] = { segmentIndex: nextIndex, isLoaded: false, isPlaying: false }
-    bufferState.bufferContent[1] = { segmentIndex: -1, isLoaded: false, isPlaying: false }
+    playerState.buffers.activeBuffer = 0
+    playerState.buffers.buffers[0] = { segmentIndex: nextIndex, isReady: false, isPlaying: false }
+    playerState.buffers.buffers[1] = { segmentIndex: -1, isReady: false, isPlaying: false }
 
     // 重置显示状态
     CAMERAS.forEach(camera => {
-      activeBufferIndex[camera] = 0
+      playerState.buffers.activeDisplay[camera] = 0
     })
 
     // 加载新段到主缓冲区
     await loadSegment(nextIndex, 0)
-    bufferState.bufferContent[0].isLoaded = true
+    playerState.buffers.buffers[0].isReady = true
 
     // 更新播放状态
-    playbackState.currentSegmentIndex = nextIndex
+    playerState.playback.currentSegmentIndex = nextIndex
 
     // 恢复播放
-    if (wasPlaying && playbackState.canPlay) {
+    if (wasPlaying && playerState.playback.canPlay) {
       await playAllVideos()
-      bufferState.bufferContent[0].isPlaying = true
+      playerState.buffers.buffers[0].isPlaying = true
     }
 
     debugLog(`传统切换完成到段${nextIndex}`)
@@ -1111,7 +1139,7 @@ const startSyncTimer = () => {
   stopSyncTimer()
 
   syncTimer = window.setInterval(() => {
-    if (!playbackState.isPlaying) return
+    if (!playerState.playback.isPlaying) return
 
     syncAllVideos()
   }, SYNC_INTERVAL)
@@ -1125,74 +1153,91 @@ const stopSyncTimer = () => {
   }
 }
 
-// 同步所有视频（真双缓冲版本）
-const syncAllVideos = () => {
-  const primaryBuffer = getCurrentPlayingBuffer()
-  const currentSegmentIndex = bufferState.bufferContent[primaryBuffer].segmentIndex
+// 视频同步composable
+const useVideoSynchronization = () => {
+  const findReferenceVideo = () => {
+    const activeBuffer = getCurrentPlayingBuffer()
+    const currentSegmentIndex = playerState.buffers.buffers[activeBuffer].segmentIndex
 
-  if (currentSegmentIndex < 0) return
+    if (currentSegmentIndex < 0) return null
 
-  const availableCameras = getAvailableCamerasForBuffer(currentSegmentIndex, primaryBuffer)
-  if (availableCameras.length === 0) return
+    const availableCameras = getAvailableCamerasForBuffer(currentSegmentIndex, activeBuffer)
+    if (availableCameras.length === 0) return null
 
-  // 找一个仍在播放的摄像头作为参考（同步器版本）
-  let referenceTime = 0
-  let referenceCamera: CameraPosition | null = null
-
-  // 寻找一个可用的参考视频
-  for (const camera of availableCameras) {
-    const video = videoRefs.value[camera]?.[primaryBuffer]
-    if (video && video.readyState >= 2 && !video.paused && !video.ended) {
-      referenceCamera = camera
-      referenceTime = video.currentTime
-      break
+    // 寻找一个可用的参考视频
+    for (const camera of availableCameras) {
+      const video = playerState.videoRefs[camera]?.[activeBuffer]
+      if (video && video.readyState >= 2 && !video.paused && !video.ended) {
+        return { camera, video, time: video.currentTime, segmentIndex: currentSegmentIndex, buffer: activeBuffer }
+      }
     }
+    return null
   }
 
-  if (!referenceCamera) {
-    // 没有可用的参考视频，停止同步
-    return
-  }
+  const shouldSkipSync = (referenceTime: number, segmentIndex: number): boolean => {
+    const currentSegment = playerState.event.segments[segmentIndex]
+    if (!currentSegment) return true
 
-  // 检查是否接近段结束，如果是则禁用同步
-  const currentSegment = segments.value[currentSegmentIndex]
-  if (currentSegment) {
     const timeFromEnd = currentSegment.duration - referenceTime
     // 在最后2秒内停止同步，避免循环播放
     if (timeFromEnd <= 2.0) {
       debugLog(`接近段结束(剩余${timeFromEnd.toFixed(2)}s)，停用同步机制`)
-      return
+      return true
     }
+    return false
   }
 
-  // 同步其他视频
-  availableCameras.forEach(camera => {
-    if (camera === referenceCamera) return
+  const syncVideosToReference = (referenceTime: number, referenceCamera: CameraPosition, segmentIndex: number, buffer: number) => {
+    const availableCameras = getAvailableCamerasForBuffer(segmentIndex, buffer)
 
-    const video = videoRefs.value[camera]?.[primaryBuffer]
-    if (!video || video.readyState < 2) return
+    availableCameras.forEach(camera => {
+      if (camera === referenceCamera) return
 
-    const drift = Math.abs(video.currentTime - referenceTime)
-    if (drift > SYNC_THRESHOLD) {
-      // 额外保护：不允许将视频时间向后调整超过1秒，防止循环播放
-      const timeDiff = referenceTime - video.currentTime
-      if (timeDiff < -1.0) {
-        debugLog(`跳过向后同步: ${camera} 当前=${video.currentTime.toFixed(2)}s 参考=${referenceTime.toFixed(2)}s 差值=${timeDiff.toFixed(2)}s`)
-        return
+      const video = playerState.videoRefs[camera]?.[buffer]
+      if (!video || video.readyState < 2) return
+
+      const drift = Math.abs(video.currentTime - referenceTime)
+      if (drift > SYNC_THRESHOLD) {
+        // 额外保护：不允许将视频时间向后调整超过1秒，防止循环播放
+        const timeDiff = referenceTime - video.currentTime
+        if (timeDiff < -1.0) {
+          debugLog(`跳过向后同步: ${camera} 当前=${video.currentTime.toFixed(2)}s 参考=${referenceTime.toFixed(2)}s 差值=${timeDiff.toFixed(2)}s`)
+          return
+        }
+
+        video.currentTime = referenceTime
+        playerState.sync.drifts[camera] = drift
+
+        if (import.meta.env?.DEV) {
+          debugLog(`同步: ${camera} buffer=${buffer} 偏差=${drift.toFixed(3)}s -> ${referenceTime.toFixed(2)}s`)
+        }
+      } else {
+        playerState.sync.drifts[camera] = 0
       }
+    })
 
-      video.currentTime = referenceTime
-      syncState.syncDrifts[camera] = drift
+    playerState.sync.lastSyncTime = Date.now()
+  }
 
-      if (import.meta.env?.DEV) {
-        debugLog(`同步: ${camera} buffer=${primaryBuffer} 偏差=${drift.toFixed(3)}s -> ${referenceTime.toFixed(2)}s`)
-      }
-    } else {
-      syncState.syncDrifts[camera] = 0
-    }
-  })
+  return {
+    findReferenceVideo,
+    shouldSkipSync,
+    syncVideosToReference
+  }
+}
 
-  syncState.lastSyncTime = Date.now()
+// 简化的同步所有视频函数
+const syncAllVideos = () => {
+  const { findReferenceVideo, shouldSkipSync, syncVideosToReference } = useVideoSynchronization()
+
+  const reference = findReferenceVideo()
+  if (!reference) return
+
+  const { camera, time, segmentIndex, buffer } = reference
+
+  if (shouldSkipSync(time, segmentIndex)) return
+
+  syncVideosToReference(time, camera, segmentIndex, buffer)
 }
 
 
@@ -1201,34 +1246,34 @@ const syncAllVideos = () => {
 
 // 播放/暂停切换
 const togglePlay = async () => {
-  if (playbackState.isPlaying) {
+  if (playerState.playback.isPlaying) {
     pauseAllVideos()
   } else {
     await playAllVideos()
   }
 }
 
-// 播放所有视频（真双缓冲版本）
+// 播放所有视频（简化版本）
 const playAllVideos = async () => {
-  if (!playbackState.canPlay) return
+  if (!playerState.playback.canPlay) return
 
   debugLog('开始播放所有视频')
 
-  const primaryBuffer = getCurrentPlayingBuffer()
-  const currentSegmentIndex = bufferState.bufferContent[primaryBuffer].segmentIndex
-  const availableCameras = getAvailableCamerasForBuffer(currentSegmentIndex, primaryBuffer)
+  const activeBuffer = getCurrentPlayingBuffer()
+  const currentSegmentIndex = playerState.buffers.buffers[activeBuffer].segmentIndex
+  const availableCameras = getAvailableCamerasForBuffer(currentSegmentIndex, activeBuffer)
   const playPromises: Promise<void>[] = []
 
   availableCameras.forEach(camera => {
-    const video = videoRefs.value[camera]?.[primaryBuffer]
-    if (video && videoAvailability[camera][primaryBuffer]) {
+    const video = playerState.videoRefs[camera]?.[activeBuffer]
+    if (video && playerState.videoAvailability[camera][activeBuffer]) {
       playPromises.push(
         video.play()
           .then(() => {
-            debugLog(`播放成功: ${camera} buffer=${primaryBuffer}`)
+            debugLog(`播放成功: ${camera} buffer=${activeBuffer}`)
           })
           .catch(err => {
-            console.error(`播放失败: ${camera} buffer=${primaryBuffer}`, err)
+            console.error(`播放失败: ${camera} buffer=${activeBuffer}`, err)
           })
       )
     }
@@ -1236,15 +1281,15 @@ const playAllVideos = async () => {
 
   await Promise.all(playPromises)
 
-  playbackState.isPlaying = true
-  bufferState.bufferContent[primaryBuffer].isPlaying = true
+  playerState.playback.isPlaying = true
+  playerState.buffers.buffers[activeBuffer].isPlaying = true
   startTimeUpdater()
   startSyncTimer()
 
   debugLog('所有视频播放开始')
 }
 
-// 暂停所有视频（真双缓冲版本）
+// 暂停所有视频（简化版本）
 const pauseAllVideos = async () => {
   debugLog('暂停所有视频')
 
@@ -1253,7 +1298,7 @@ const pauseAllVideos = async () => {
   // 暂停所有缓冲区的视频
   CAMERAS.forEach(camera => {
     [0, 1].forEach(bufferIndex => {
-      const video = videoRefs.value[camera]?.[bufferIndex]
+      const video = playerState.videoRefs[camera]?.[bufferIndex]
       if (video && !video.paused) {
         pausePromises.push(
           new Promise(resolve => {
@@ -1273,9 +1318,9 @@ const pauseAllVideos = async () => {
 
   await Promise.all(pausePromises)
 
-  playbackState.isPlaying = false
-  bufferState.bufferContent[0].isPlaying = false
-  bufferState.bufferContent[1].isPlaying = false
+  playerState.playback.isPlaying = false
+  playerState.buffers.buffers[0].isPlaying = false
+  playerState.buffers.buffers[1].isPlaying = false
   stopTimeUpdater()
   stopSyncTimer()
 
@@ -1289,17 +1334,17 @@ const stopPlayback = () => {
   pauseAllVideos()
 
   // 重置状态
-  playbackState.currentTime = 0
-  playbackState.currentSegmentIndex = 0
-  playbackState.isPlaying = false
-  playbackState.canPlay = false
+  playerState.playback.currentTime = 0
+  playerState.playback.currentSegmentIndex = 0
+  playerState.playback.isPlaying = false
+  playerState.playback.canPlay = false
 
   // 同步更新v-model绑定的ref
   globalTime.value = 0
 
   // 清理所有视频源
   CAMERAS.forEach(camera => {
-    videoRefs.value[camera]?.forEach((video) => {
+    playerState.videoRefs[camera]?.forEach((video) => {
       if (video) {
         video.pause()
         video.removeAttribute('src')
@@ -1307,18 +1352,18 @@ const stopPlayback = () => {
       }
     })
     // 重置可用性状态
-    videoAvailability[camera] = [false, false]
+    playerState.videoAvailability[camera] = [false, false]
   })
 
   debugLog('播放器已停止')
 }
 
 
-// 跳转播放（真双缓冲版本）
+// 跳转播放（简化版本）
 const onSeek = async (time: number) => {
   debugLog(`跳转到: ${time.toFixed(2)}s`)
 
-  const wasPlaying = playbackState.isPlaying
+  const wasPlaying = playerState.playback.isPlaying
 
   if (wasPlaying) {
     await pauseAllVideos()
@@ -1328,43 +1373,41 @@ const onSeek = async (time: number) => {
   let targetSegmentIndex = 0
   let segmentTime = time
 
-  for (let i = 0; i < segmentStartTimes.value.length; i++) {
-    if (i === segmentStartTimes.value.length - 1 || time < segmentStartTimes.value[i + 1]) {
+  for (let i = 0; i < playerState.event.segmentStartTimes.length; i++) {
+    if (i === playerState.event.segmentStartTimes.length - 1 || time < playerState.event.segmentStartTimes[i + 1]) {
       targetSegmentIndex = i
-      segmentTime = time - segmentStartTimes.value[i]
+      segmentTime = time - playerState.event.segmentStartTimes[i]
       break
     }
   }
 
-  // 重置双缓冲状态并加载目标段
-  const primaryBuffer = 0 // 重置为主缓冲区
-  bufferState.primaryBuffer = primaryBuffer
-  bufferState.secondaryBuffer = 1
-  bufferState.bufferContent[primaryBuffer] = {
+  // 重置缓冲区状态
+  playerState.buffers.activeBuffer = 0
+  playerState.buffers.buffers[0] = {
     segmentIndex: targetSegmentIndex,
-    isLoaded: false,
+    isReady: false,
     isPlaying: false
   }
-  bufferState.bufferContent[1] = {
+  playerState.buffers.buffers[1] = {
     segmentIndex: -1,
-    isLoaded: false,
+    isReady: false,
     isPlaying: false
   }
 
   // 重置显示状态
   CAMERAS.forEach(camera => {
-    activeBufferIndex[camera] = primaryBuffer
+    playerState.buffers.activeDisplay[camera] = 0
   })
 
   // 清理所有缓冲区
   CAMERAS.forEach(camera => {
     [0, 1].forEach(bufferIndex => {
-      const video = videoRefs.value[camera]?.[bufferIndex]
+      const video = playerState.videoRefs[camera]?.[bufferIndex]
       if (video) {
         video.pause()
         video.removeAttribute('src')
         video.load()
-        videoAvailability[camera][bufferIndex] = false
+        playerState.videoAvailability[camera][bufferIndex] = false
       }
     })
   })
@@ -1372,27 +1415,27 @@ const onSeek = async (time: number) => {
   await nextTick()
 
   // 加载目标段到主缓冲区
-  await loadSegment(targetSegmentIndex, primaryBuffer)
-  bufferState.bufferContent[primaryBuffer].isLoaded = true
+  await loadSegment(targetSegmentIndex, 0)
+  playerState.buffers.buffers[0].isReady = true
 
   // 设置所有视频的时间
-  const availableCameras = getAvailableCamerasForBuffer(targetSegmentIndex, primaryBuffer)
+  const availableCameras = getAvailableCamerasForBuffer(targetSegmentIndex, 0)
   availableCameras.forEach(camera => {
-    const video = videoRefs.value[camera]?.[primaryBuffer]
-    if (video && videoAvailability[camera][primaryBuffer]) {
+    const video = playerState.videoRefs[camera]?.[0]
+    if (video && playerState.videoAvailability[camera][0]) {
       video.currentTime = segmentTime
     }
   })
 
   // 同时更新内部状态和v-model绑定的ref
-  playbackState.currentTime = time
-  playbackState.currentSegmentIndex = targetSegmentIndex
+  playerState.playback.currentTime = time
+  playerState.playback.currentSegmentIndex = targetSegmentIndex
   globalTime.value = time
 
   // 恢复播放
-  if (wasPlaying && playbackState.canPlay) {
+  if (wasPlaying && playerState.playback.canPlay) {
     await playAllVideos()
-    bufferState.bufferContent[primaryBuffer].isPlaying = true
+    playerState.buffers.buffers[0].isPlaying = true
   }
 
   debugLog(`跳转完成: 段${targetSegmentIndex}, 时间${segmentTime.toFixed(2)}s`)
@@ -1400,26 +1443,26 @@ const onSeek = async (time: number) => {
 
 // 进度条输入事件（用户拖拽时）
 const onProgressInput = (value: number) => {
-  progressBarState.isDragging = true
-  progressBarState.lastUserInteraction = Date.now()
+  playerState.ui.isDragging = true
+  playerState.ui.lastUserInteraction = Date.now()
   debugLog(`用户拖拽进度条到: ${value.toFixed(2)}s`)
 }
 
 // 进度条改变事件（用户释放时）
 const onSeekComplete = (value: number) => {
-  progressBarState.isDragging = false
-  progressBarState.lastUserInteraction = Date.now()
+  playerState.ui.isDragging = false
+  playerState.ui.lastUserInteraction = Date.now()
   onSeek(value)
 }
 
-// 改变播放速率（双缓冲版本）
+// 改变播放速率（简化版本）
 const onPlaybackRateChange = (rate: number) => {
   // 同时更新内部状态和v-model绑定的ref
-  playbackState.playbackRate = rate
+  playerState.playback.playbackRate = rate
   playbackRate.value = rate
 
   CAMERAS.forEach(camera => {
-    videoRefs.value[camera]?.forEach((video) => {
+    playerState.videoRefs[camera]?.forEach((video) => {
       if (video) {
         video.playbackRate = rate
       }
@@ -1438,17 +1481,16 @@ watch(() => props.event, async (newEvent, oldEvent) => {
     } catch (error) {
       console.error('加载事件详情失败:', error)
       // 重置状态
-      playbackState.canPlay = false
-      playbackState.isPlaying = false
-      playbackState.currentTime = 0
-      playbackState.currentSegmentIndex = 0
+      playerState.playback.canPlay = false
+      playerState.playback.isPlaying = false
+      playerState.playback.currentTime = 0
+      playerState.playback.currentSegmentIndex = 0
       globalTime.value = 0
 
       // 重置缓冲区状态
-      bufferState.primaryBuffer = 0
-      bufferState.secondaryBuffer = 1
-      bufferState.bufferContent[0] = { segmentIndex: -1, isLoaded: false, isPlaying: false }
-      bufferState.bufferContent[1] = { segmentIndex: -1, isLoaded: false, isPlaying: false }
+      playerState.buffers.activeBuffer = 0
+      playerState.buffers.buffers[0] = { segmentIndex: -1, isReady: false, isPlaying: false }
+      playerState.buffers.buffers[1] = { segmentIndex: -1, isReady: false, isPlaying: false }
     }
   }
 }, { immediate: true })
